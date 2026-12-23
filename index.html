@@ -1042,16 +1042,27 @@
       if (micErrorBox) micErrorBox.classList.add('hidden');
 
       currentWeek = weekNum;
-      const loaded = await getEntry(currentJournalSlug, weekNum);
+      const cached = entriesMap.get(weekNum);
+      let loaded = cached;
+      try {
+        const dbEntry = await getEntry(currentJournalSlug, weekNum);
+        if (dbEntry && (dbEntry.text || dbEntry.audioBlob || dbEntry.updatedAt)) {
+          loaded = dbEntry;
+        }
+      } catch (err) {
+        console.warn('Could not read entry from IndexedDB, using cached copy:', err);
+      }
+
       currentEntry = {
         storageKey: makeEntryKey(currentJournalSlug, weekNum),
         journalSlug: currentJournalSlug,
         week: weekNum,
-        text: loaded.text || '',
-        audioBlob: loaded.audioBlob || null,
-        audioMimeType: loaded.audioMimeType || null,
-        updatedAt: loaded.updatedAt || null
+        text: (loaded && loaded.text) || '',
+        audioBlob: (loaded && loaded.audioBlob) || null,
+        audioMimeType: (loaded && loaded.audioMimeType) || null,
+        updatedAt: (loaded && loaded.updatedAt) || null
       };
+      entriesMap.set(weekNum, { ...currentEntry });
 
       if (detailWeekLabel) detailWeekLabel.textContent = `Week ${weekNum} of ${QUESTIONS.length}`;
       if (detailBadge) detailBadge.textContent = `Week ${weekNum}`;
