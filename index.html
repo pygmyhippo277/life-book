@@ -10,7 +10,6 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Life Book" />
   <meta name="theme-color" content="#FAF8F5" />
-  <link rel="manifest" href="data:application/manifest+json,%7B%22name%22%3A%22Life%20Book%20by%20Graham%22%2C%22short_name%22%3A%22Life%20Book%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%23FAF8F5%22%2C%22theme_color%22%3A%22%23FAF8F5%22%7D" />
 
   <title>Life Book by Graham</title>
 
@@ -24,6 +23,25 @@
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, getDoc, setDoc, collection, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // Expose cloud database helpers so non-module app logic can sync by journal name
+    window.__LIFEBOOK_CLOUD__ = {
+      initializeApp,
+      getAuth,
+      signInAnonymously,
+      signInWithCustomToken,
+      getFirestore,
+      doc,
+      getDoc,
+      setDoc,
+      collection,
+      getDocs
+    };
+  </script>
   <script>
     tailwind.config = {
       theme: {
@@ -151,7 +169,7 @@
         <span id="exportFullZipLabel">Export Full Book (.txt)</span>
       </button>
       <p class="text-[11px] text-charcoal/45">
-        Includes all written answers &amp; voice note notes. Auto-saved on this iPhone.
+        Includes all written answers &amp; voice recording notes. Auto-saved on this device.
       </p>
     </footer>
   </div>
@@ -266,7 +284,7 @@
           <span>Share Week</span>
         </button>
         <p id="shareHelperText" class="text-[11px] text-charcoal/50 text-center leading-relaxed">
-          Sends this week&rsquo;s prompt, written answer, and voice memo (if recorded).
+          Sends this week&rsquo;s prompt, written answer, and voice memo (if recorded). Voice recordings work best on a phone.
         </p>
       </section>
     </main>
@@ -393,11 +411,70 @@
     ];
 
     // =========================================================================
-    // 2. INDEXEDDB STORAGE LAYER (Persistent text + audio Blobs on iPhone)
+    // 2. INDEXEDDB STORAGE LAYER (Persistent text + audio Blobs per Name)
     // =========================================================================
     const DB_NAME = 'LifeBookByGrahamDB';
-    const DB_VERSION = 1;
+    const DB_VERSION = 2;
     const STORE_NAME = 'entries';
+
+    // Optional cloud sync endpoint (leave empty for local-only mode)
+    const CLOUD_SYNC_CONFIG = {
+      baseUrl: ''
+    };
+
+    const appId = typeof __app_id !== 'undefined' && __app_id ? __app_id : 'life-book-by-graham';
+    let firestoreDb = null;
+    let firestoreAuthReady = false;
+    let firestoreInitPromise = null;
+
+    async function ensureCloudSyncReady() {
+      if (firestoreDb && firestoreAuthReady) return firestoreDb;
+      if (firestoreInitPromise) return firestoreInitPromise;
+
+      firestoreInitPromise = (async () => {
+        try {
+          const sdk = window.__LIFEBOOK_CLOUD__;
+          if (!sdk || typeof __firebase_config === 'undefined' || !__firebase_config) {
+            return null;
+          }
+          const firebaseConfig = typeof __firebase_config === 'string'
+            ? JSON.parse(__firebase_config)
+            : __firebase_config;
+          if (!firebaseConfig || !firebaseConfig.projectId) {
+            return null;
+          }
+
+          const app = sdk.initializeApp(firebaseConfig);
+          const auth = sdk.getAuth(app);
+          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+            await sdk.signInWithCustomToken(auth, __initial_auth_token);
+          } else {
+            await sdk.signInAnonymously(auth);
+          }
+          firestoreAuthReady = true;
+          firestoreDb = sdk.getFirestore(app);
+          return firestoreDb;
+        } catch (err) {
+          console.warn('Cloud sync initialization skipped or failed:', err);
+          return null;
+        }
+      })();
+
+      return firestoreInitPromise;
+    }
+
+    function normalizeJournalName(rawName) {
+      const cleaned = String(rawName || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      return cleaned || 'default';
+    }
+
+    function makeEntryKey(journalSlug, week) {
+      return `${journalSlug}::w${week}`;
+    }
 
     function openDB() {
       return new Promise((resolve, reject) => {
@@ -409,7 +486,13 @@
         request.onupgradeneeded = (event) => {
           const db = event.target.result;
           if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME, { keyPath: 'week' });
+            const store = db.createObjectStore(STORE_NAME, { keyPath: 'storageKey' });
+            store.createIndex('journalSlug', 'journalSlug', { unique: false });
+          } else {
+            const store = event.target.transaction.objectStore(STORE_NAME);
+            if (!store.indexNames.contains('journalSlug')) {
+              store.createIndex('journalSlug', 'journalSlug', { unique: false });
+            }
           }
         };
         request.onsuccess = () => resolve(request.result);
@@ -417,48 +500,215 @@
       });
     }
 
-    async function getAllEntries() {
+    async function getEntriesForJournal(journalSlug) {
       const db = await openDB();
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const store = tx.objectStore(STORE_NAME);
         const req = store.getAll();
-        req.onsuccess = () => resolve(req.result || []);
+        req.onsuccess = () => {
+          const all = req.result || [];
+          const filtered = all.filter((item) => (item.journalSlug || 'default') === journalSlug);
+          resolve(filtered);
+        };
         req.onerror = () => reject(req.error);
       });
     }
 
-    async function getEntry(week) {
+    async function getEntry(journalSlug, week) {
       const db = await openDB();
+      const storageKey = makeEntryKey(journalSlug, week);
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const store = tx.objectStore(STORE_NAME);
-        const req = store.get(week);
-        req.onsuccess = () => resolve(req.result || { week, text: '', audioBlob: null, audioMimeType: null, updatedAt: null });
+        const req = store.get(storageKey);
+        req.onsuccess = () => {
+          resolve(req.result || {
+            storageKey,
+            journalSlug,
+            week,
+            text: '',
+            audioBlob: null,
+            audioMimeType: null,
+            updatedAt: null
+          });
+        };
         req.onerror = () => reject(req.error);
       });
     }
 
     async function saveEntry(entry) {
       const db = await openDB();
+      const slug = entry.journalSlug || currentJournalSlug;
+      const record = {
+        ...entry,
+        journalSlug: slug,
+        storageKey: makeEntryKey(slug, entry.week)
+      };
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        const req = store.put(entry);
-        req.onsuccess = () => resolve();
+        const req = store.put(record);
+        req.onsuccess = () => resolve(record);
         req.onerror = () => reject(req.error);
       });
+    }
+
+    async function pushTextToCloud(journalSlug, entry) {
+      if (!journalSlug || journalSlug === 'default') return false;
+
+      // 1. Primary cloud sync via configured database when available
+      const db = await ensureCloudSyncReady();
+      const sdk = window.__LIFEBOOK_CLOUD__;
+      if (db && sdk) {
+        try {
+          const docRef = sdk.doc(
+            db,
+            'artifacts',
+            appId,
+            'public',
+            'data',
+            `lifebook_${journalSlug}`,
+            `w${entry.week}`
+          );
+          await sdk.setDoc(docRef, {
+            journalSlug,
+            week: entry.week,
+            text: entry.text || '',
+            hasAudioLocal: Boolean(entry.audioBlob),
+            updatedAt: entry.updatedAt || new Date().toISOString()
+          });
+          return true;
+        } catch (err) {
+          console.warn('Database push failed:', err);
+        }
+      }
+
+      // 2. Fallback REST endpoint if configured in CLOUD_SYNC_CONFIG.baseUrl
+      if (!CLOUD_SYNC_CONFIG.baseUrl) return false;
+      const cleanBase = CLOUD_SYNC_CONFIG.baseUrl.replace(/\/+$/, '');
+      const url = `${cleanBase}/journals/${encodeURIComponent(journalSlug)}/weeks/w${entry.week}.json`;
+      try {
+        const res = await fetch(url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            week: entry.week,
+            text: entry.text || '',
+            hasAudioLocal: Boolean(entry.audioBlob),
+            updatedAt: entry.updatedAt || new Date().toISOString()
+          })
+        });
+        return res.ok;
+      } catch (err) {
+        console.warn('Cloud push failed:', err);
+        return false;
+      }
+    }
+
+    async function pullJournalFromCloud(journalSlug) {
+      if (!journalSlug || journalSlug === 'default') return [];
+
+      // 1. Primary cloud sync via configured database when available
+      const db = await ensureCloudSyncReady();
+      const sdk = window.__LIFEBOOK_CLOUD__;
+      if (db && sdk) {
+        try {
+          const colRef = sdk.collection(
+            db,
+            'artifacts',
+            appId,
+            'public',
+            'data',
+            `lifebook_${journalSlug}`
+          );
+          const snap = await sdk.getDocs(colRef);
+          const remoteByWeek = new Map();
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            if (d && typeof d.week === 'number') {
+              remoteByWeek.set(d.week, d);
+            }
+          });
+
+          const pulled = [];
+          for (let w = 1; w <= QUESTIONS.length; w++) {
+            const remoteItem = remoteByWeek.get(w);
+            if (!remoteItem) continue;
+
+            const localItem = await getEntry(journalSlug, w);
+            const remoteTime = remoteItem.updatedAt ? Date.parse(remoteItem.updatedAt) : 0;
+            const localTime = localItem.updatedAt ? Date.parse(localItem.updatedAt) : 0;
+
+            if (remoteTime > localTime || (!localItem.text && remoteItem.text)) {
+              const merged = await saveEntry({
+                ...localItem,
+                journalSlug,
+                week: w,
+                text: remoteItem.text || '',
+                updatedAt: remoteItem.updatedAt || new Date().toISOString()
+              });
+              pulled.push(merged);
+            } else {
+              pulled.push(localItem);
+            }
+          }
+          return pulled;
+        } catch (err) {
+          console.warn('Database pull failed:', err);
+        }
+      }
+
+      // 2. Fallback REST endpoint if configured in CLOUD_SYNC_CONFIG.baseUrl
+      if (!CLOUD_SYNC_CONFIG.baseUrl) return [];
+      const cleanBase = CLOUD_SYNC_CONFIG.baseUrl.replace(/\/+$/, '');
+      const url = `${cleanBase}/journals/${encodeURIComponent(journalSlug)}/weeks.json`;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return [];
+        const data = await res.json();
+        if (!data || typeof data !== 'object') return [];
+
+        const pulled = [];
+        for (let w = 1; w <= QUESTIONS.length; w++) {
+          const remoteItem = data[`w${w}`];
+          if (!remoteItem) continue;
+
+          const localItem = await getEntry(journalSlug, w);
+          const remoteTime = remoteItem.updatedAt ? Date.parse(remoteItem.updatedAt) : 0;
+          const localTime = localItem.updatedAt ? Date.parse(localItem.updatedAt) : 0;
+
+          if (remoteTime > localTime || (!localItem.text && remoteItem.text)) {
+            const merged = await saveEntry({
+              ...localItem,
+              journalSlug,
+              week: w,
+              text: remoteItem.text || '',
+              updatedAt: remoteItem.updatedAt || new Date().toISOString()
+            });
+            pulled.push(merged);
+          } else {
+            pulled.push(localItem);
+          }
+        }
+        return pulled;
+      } catch (err) {
+        console.warn('Cloud pull failed:', err);
+        return [];
+      }
     }
 
     // =========================================================================
     // 3. STATE & DOM REFERENCES
     // =========================================================================
-    let entriesMap = new Map(); // weekNumber -> entry object
+    let entriesMap = new Map();
     let activeFilter = 'this-week';
     let currentWeek = 1;
     let currentEntry = null;
     let currentAudioURL = null;
     let autoSaveTimeout = null;
+    let currentJournalDisplayName = '';
+    let currentJournalSlug = 'default';
 
     // Recording state
     let mediaRecorder = null;
@@ -658,46 +908,132 @@
       if (audioPlaybackArea) audioPlaybackArea.classList.add('hidden');
     }
 
+    function bindAudioToPlayer(blob) {
+      clearAudioPlayer();
+      if (blob && audioPlayer && audioPlaybackArea) {
+        currentAudioURL = URL.createObjectURL(blob);
+        audioPlayer.src = currentAudioURL;
+        audioPlaybackArea.classList.remove('hidden');
+        if (audioMetaText) {
+          const kb = Math.max(1, Math.round(blob.size / 1024));
+          audioMetaText.textContent = `Saved voice memo (${kb} KB)`;
+        }
+      }
+    }
+
     function stopRecordingCleanup() {
       clearInterval(recordingTimerInterval);
       recordingTimerInterval = null;
       recordingSeconds = 0;
       if (recordingIndicator) recordingIndicator.classList.add('hidden');
-      if (recordingIndicator) recordingIndicator.classList.remove('flex');
+      if (recordingTimer) recordingTimer.textContent = '00:00';
       if (recordBtnText) recordBtnText.textContent = 'Record Voice Answer';
       if (recordToggleBtn) {
         recordToggleBtn.classList.remove('bg-charcoal');
         recordToggleBtn.classList.add('bg-terracotta');
       }
       if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-        try {
-          mediaRecorder.stop();
-        } catch (e) {
-          // Ignore already stopped recorder
-        }
+        try { mediaRecorder.stop(); } catch (_) {}
       }
+      mediaRecorder = null;
       if (recordingStream) {
         recordingStream.getTracks().forEach((t) => t.stop());
         recordingStream = null;
       }
-      mediaRecorder = null;
     }
 
-    function formatTimer(sec) {
-      const m = String(Math.floor(sec / 60)).padStart(2, '0');
-      const s = String(sec % 60).padStart(2, '0');
-      return `${m}:${s}`;
-    }
+    async function toggleVoiceRecording() {
+      if (micErrorBox) micErrorBox.classList.add('hidden');
 
-    function bindAudioToPlayer(blob) {
-      clearAudioPlayer();
-      if (!blob || !audioPlayer || !audioPlaybackArea) return;
-      currentAudioURL = URL.createObjectURL(blob);
-      audioPlayer.src = currentAudioURL;
-      audioPlaybackArea.classList.remove('hidden');
-      if (audioMetaText) {
-        const kb = Math.max(1, Math.round(blob.size / 1024));
-        audioMetaText.textContent = `Saved voice memo (${kb} KB)`;
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        mediaRecorder.stop();
+        return;
+      }
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (micErrorBox) {
+          micErrorBox.textContent = 'Voice recording is not supported in this browser.';
+          micErrorBox.classList.remove('hidden');
+        }
+        return;
+      }
+
+      try {
+        recordingStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        recordingChunks = [];
+        const options = {};
+        if (window.MediaRecorder && MediaRecorder.isTypeSupported('audio/mp4')) {
+          options.mimeType = 'audio/mp4';
+        } else if (window.MediaRecorder && MediaRecorder.isTypeSupported('audio/webm')) {
+          options.mimeType = 'audio/webm';
+        }
+        mediaRecorder = new MediaRecorder(recordingStream, options);
+        const finalMime = mediaRecorder.mimeType || options.mimeType || 'audio/mp4';
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) recordingChunks.push(e.data);
+        };
+
+        mediaRecorder.onstop = async () => {
+          clearInterval(recordingTimerInterval);
+          recordingTimerInterval = null;
+          if (recordingIndicator) recordingIndicator.classList.add('hidden');
+          if (recordBtnText) recordBtnText.textContent = 'Record Voice Answer';
+          if (recordToggleBtn) {
+            recordToggleBtn.classList.remove('bg-charcoal');
+            recordToggleBtn.classList.add('bg-terracotta');
+          }
+          if (recordingStream) {
+            recordingStream.getTracks().forEach((t) => t.stop());
+            recordingStream = null;
+          }
+
+          const blob = new Blob(recordingChunks, { type: finalMime });
+          if (blob.size > 0 && currentEntry) {
+            currentEntry.journalSlug = currentJournalSlug;
+            currentEntry.storageKey = makeEntryKey(currentJournalSlug, currentEntry.week);
+            currentEntry.audioBlob = blob;
+            currentEntry.audioMimeType = finalMime;
+            currentEntry.updatedAt = new Date().toISOString();
+            await saveEntry(currentEntry);
+            entriesMap.set(currentEntry.week, { ...currentEntry });
+            pushTextToCloud(currentJournalSlug, currentEntry);
+            bindAudioToPlayer(blob);
+            updateProgress();
+            if (detailStatusBadge) {
+              detailStatusBadge.textContent = 'Saved';
+              detailStatusBadge.className = 'text-[11px] font-semibold text-sage';
+            }
+            showToast('Voice recording saved');
+          }
+          mediaRecorder = null;
+        };
+
+        mediaRecorder.start();
+        recordingSeconds = 0;
+        if (recordingTimer) recordingTimer.textContent = '00:00';
+        if (recordingIndicator) {
+          recordingIndicator.classList.remove('hidden');
+          recordingIndicator.classList.add('flex');
+        }
+        if (recordBtnText) recordBtnText.textContent = 'Stop Recording';
+        if (recordToggleBtn) {
+          recordToggleBtn.classList.remove('bg-terracotta');
+          recordToggleBtn.classList.add('bg-charcoal');
+        }
+
+        recordingTimerInterval = setInterval(() => {
+          recordingSeconds++;
+          const mins = String(Math.floor(recordingSeconds / 60)).padStart(2, '0');
+          const secs = String(recordingSeconds % 60).padStart(2, '0');
+          if (recordingTimer) recordingTimer.textContent = `${mins}:${secs}`;
+        }, 1000);
+      } catch (err) {
+        stopRecordingCleanup();
+        if (micErrorBox) {
+          micErrorBox.textContent = 'Microphone access was blocked or unavailable. Please allow microphone permission in your browser settings and try again.';
+          micErrorBox.classList.remove('hidden');
+        }
       }
     }
 
@@ -706,8 +1042,10 @@
       if (micErrorBox) micErrorBox.classList.add('hidden');
 
       currentWeek = weekNum;
-      const loaded = await getEntry(weekNum);
+      const loaded = await getEntry(currentJournalSlug, weekNum);
       currentEntry = {
+        storageKey: makeEntryKey(currentJournalSlug, weekNum),
+        journalSlug: currentJournalSlug,
         week: weekNum,
         text: loaded.text || '',
         audioBlob: loaded.audioBlob || null,
@@ -760,6 +1098,8 @@
 
     async function persistCurrentText(showSavedToast = false) {
       if (!currentEntry || !typedAnswerInput) return;
+      currentEntry.journalSlug = currentJournalSlug;
+      currentEntry.storageKey = makeEntryKey(currentJournalSlug, currentEntry.week);
       currentEntry.text = typedAnswerInput.value;
       currentEntry.updatedAt = new Date().toISOString();
       if (saveStatus) saveStatus.textContent = 'Saving...';
@@ -767,6 +1107,7 @@
       try {
         await saveEntry(currentEntry);
         entriesMap.set(currentEntry.week, { ...currentEntry });
+        const syncedCloud = await pushTextToCloud(currentJournalSlug, currentEntry);
         updateProgress();
         if (detailStatusBadge) {
           const answered = isAnswered(currentEntry);
@@ -775,7 +1116,9 @@
             ? 'text-[11px] font-semibold text-sage'
             : 'text-[11px] font-medium text-charcoal/45';
         }
-        if (saveStatus) saveStatus.textContent = 'Saved';
+        if (saveStatus) {
+          saveStatus.textContent = syncedCloud ? 'Saved & Synced' : 'Saved';
+        }
         if (lastUpdatedText) {
           lastUpdatedText.textContent = `Saved ${new Date(currentEntry.updatedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
         }
@@ -787,132 +1130,54 @@
       }
     }
 
-    // Voice Recording Handler (iOS Safari + HTTPS GitHub Pages friendly)
-    if (recordToggleBtn) {
-      recordToggleBtn.addEventListener('click', async () => {
-        if (!currentEntry) return;
-        if (micErrorBox) micErrorBox.classList.add('hidden');
+    function downloadWeeklyICS(dayOfWeek, timeString) {
+      const [hours, minutes] = (timeString || '10:00').split(':').map(Number);
+      const now = new Date();
+      const start = new Date(now);
+      const diff = (dayOfWeek - now.getDay() + 7) % 7;
+      start.setDate(now.getDate() + diff);
+      start.setHours(hours || 0, minutes || 0, 0, 0);
+      if (start <= now) start.setDate(start.getDate() + 7);
 
-        if (mediaRecorder && mediaRecorder.state === 'recording') {
-          mediaRecorder.stop();
-          return;
-        }
+      const pad = (n) => String(n).padStart(2, '0');
+      const formatLocal = (d) =>
+        `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
 
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
-          if (micErrorBox) {
-            micErrorBox.textContent = 'Voice recording requires a modern browser over HTTPS (like Safari on GitHub Pages). You can still type your answer below!';
-            micErrorBox.classList.remove('hidden');
-          }
-          return;
-        }
+      const end = new Date(start.getTime() + 15 * 60000);
+      const ics = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Life Book by Graham//Weekly Reminder//EN',
+        'BEGIN:VEVENT',
+        `UID:lifebook-weekly-${Date.now()}@local`,
+        `DTSTART:${formatLocal(start)}`,
+        `DTEND:${formatLocal(end)}`,
+        'RRULE:FREQ=WEEKLY;COUNT=52',
+        'SUMMARY:Life Book: Weekly Question',
+        `DESCRIPTION:Time to answer this week\u2019s Life Book question!\\nOpen Life Book: ${window.location.href}`,
+        'BEGIN:VALARM',
+        'TRIGGER:PT0M',
+        'ACTION:DISPLAY',
+        'DESCRIPTION:Time for your weekly Life Book question!',
+        'END:VALARM',
+        'END:VEVENT',
+        'END:VCALENDAR'
+      ].join('\r\n');
 
-        try {
-          recordingStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          const mimeCandidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
-          const chosenMime = mimeCandidates.find((m) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m)) || '';
-
-          mediaRecorder = chosenMime ? new MediaRecorder(recordingStream, { mimeType: chosenMime }) : new MediaRecorder(recordingStream);
-          recordingChunks = [];
-
-          mediaRecorder.ondataavailable = (event) => {
-            if (event.data && event.data.size > 0) recordingChunks.push(event.data);
-          };
-
-          mediaRecorder.onstop = async () => {
-            clearInterval(recordingTimerInterval);
-            recordingTimerInterval = null;
-            if (recordingIndicator) {
-              recordingIndicator.classList.add('hidden');
-              recordingIndicator.classList.remove('flex');
-            }
-            if (recordBtnText) recordBtnText.textContent = 'Record Voice Answer';
-            if (recordToggleBtn) {
-              recordToggleBtn.classList.remove('bg-charcoal');
-              recordToggleBtn.classList.add('bg-terracotta');
-            }
-
-            if (recordingStream) {
-              recordingStream.getTracks().forEach((t) => t.stop());
-              recordingStream = null;
-            }
-
-            const finalMime = mediaRecorder?.mimeType || chosenMime || 'audio/mp4';
-            const blob = new Blob(recordingChunks, { type: finalMime });
-            mediaRecorder = null;
-
-            if (blob.size > 0 && currentEntry) {
-              currentEntry.audioBlob = blob;
-              currentEntry.audioMimeType = finalMime;
-              currentEntry.updatedAt = new Date().toISOString();
-              await saveEntry(currentEntry);
-              entriesMap.set(currentEntry.week, { ...currentEntry });
-              bindAudioToPlayer(blob);
-              updateProgress();
-              if (detailStatusBadge) {
-                detailStatusBadge.textContent = 'Saved';
-                detailStatusBadge.className = 'text-[11px] font-semibold text-sage';
-              }
-              showToast('Voice memo saved');
-            }
-          };
-
-          mediaRecorder.start();
-          recordingSeconds = 0;
-          if (recordingTimer) recordingTimer.textContent = '00:00';
-          if (recordingIndicator) {
-            recordingIndicator.classList.remove('hidden');
-            recordingIndicator.classList.add('flex');
-          }
-          if (recordBtnText) recordBtnText.textContent = 'Stop Recording';
-          recordToggleBtn.classList.remove('bg-terracotta');
-          recordToggleBtn.classList.add('bg-charcoal');
-
-          recordingTimerInterval = setInterval(() => {
-            recordingSeconds++;
-            if (recordingTimer) recordingTimer.textContent = formatTimer(recordingSeconds);
-          }, 1000);
-        } catch (err) {
-          stopRecordingCleanup();
-          if (micErrorBox) {
-            micErrorBox.textContent = 'Microphone access was blocked or unavailable. Check Safari/iPhone microphone permissions for this site, or type your answer below.';
-            micErrorBox.classList.remove('hidden');
-          }
-        }
-      });
-    }
-
-    if (deleteAudioBtn) {
-      deleteAudioBtn.addEventListener('click', async () => {
-        if (!currentEntry) return;
-        currentEntry.audioBlob = null;
-        currentEntry.audioMimeType = null;
-        currentEntry.updatedAt = new Date().toISOString();
-        await saveEntry(currentEntry);
-        entriesMap.set(currentEntry.week, { ...currentEntry });
-        clearAudioPlayer();
-        updateProgress();
-        if (detailStatusBadge) {
-          const answered = isAnswered(currentEntry);
-          detailStatusBadge.textContent = answered ? 'Saved' : 'Not answered yet';
-          detailStatusBadge.className = answered ? 'text-[11px] font-semibold text-sage' : 'text-[11px] font-medium text-charcoal/45';
-        }
-        showToast('Voice memo removed');
-      });
-    }
-
-    if (typedAnswerInput) {
-      typedAnswerInput.addEventListener('input', () => {
-        if (saveStatus) saveStatus.textContent = 'Typing...';
-        clearTimeout(autoSaveTimeout);
-        autoSaveTimeout = setTimeout(() => {
-          persistCurrentText(false);
-        }, 450);
-      });
-
-      typedAnswerInput.addEventListener('blur', () => {
-        clearTimeout(autoSaveTimeout);
-        persistCurrentText(false);
-      });
+      try {
+        const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'Life-Book-Weekly-Reminder.ics';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1200);
+        return true;
+      } catch (err) {
+        return false;
+      }
     }
 
     async function shareCurrentWeek() {
@@ -936,27 +1201,19 @@
         const fileName = `Life-Book-Week-${String(weekNum).padStart(2, '0')}.${ext}`;
         try {
           files.push(new File([audioBlob], fileName, { type: mime }));
-        } catch (err) {
-          console.warn('Could not wrap audio Blob into File:', err);
-        }
+        } catch (_) {}
       }
 
-      if (navigator.share) {
+      const isMobileDevice = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+
+      if (isMobileDevice && navigator.share) {
         try {
           if (files.length > 0 && (!navigator.canShare || navigator.canShare({ files }))) {
-            await navigator.share({
-              title: `Life Book — Week ${weekNum}`,
-              text: shareText,
-              files
-            });
+            await navigator.share({ title: `Life Book — Week ${weekNum}`, text: shareText, files });
             showToast(`Shared Week ${weekNum}`);
             return;
           }
-
-          await navigator.share({
-            title: `Life Book — Week ${weekNum}`,
-            text: shareText
-          });
+          await navigator.share({ title: `Life Book — Week ${weekNum}`, text: shareText });
           showToast(`Shared Week ${weekNum}`);
           return;
         } catch (err) {
@@ -964,80 +1221,82 @@
         }
       }
 
-      try {
-        const helper = document.createElement('textarea');
-        helper.value = shareText;
-        helper.setAttribute('readonly', '');
-        helper.style.position = 'fixed';
-        helper.style.opacity = '0';
-        document.body.appendChild(helper);
-        helper.select();
-        document.execCommand('copy');
-        document.body.removeChild(helper);
-        showToast(`Copied Week ${weekNum} to clipboard`);
-      } catch (copyErr) {
-        showNoticeModal(`Week ${weekNum}`, shareText);
-      }
+      // On computers (or browsers without mobile share sheet), open a mailto draft
+      const subject = encodeURIComponent(`Life Book — Week ${weekNum}`);
+      const body = encodeURIComponent(
+        audioBlob
+          ? `${shareText}\n\n(Note: Voice recordings are saved on this device—if you want to send the audio file, export/share it from a phone or attach your recording.)`
+          : shareText
+      );
+      window.location.href = `mailto:?subject=${subject}&body=${body}`;
+      showToast(`Opened email draft for Week ${weekNum}`);
     }
 
-    if (shareWeekBtn) {
-      shareWeekBtn.addEventListener('click', shareCurrentWeek);
-    }
+    async function exportFullBookText() {
+      const lines = [
+        'LIFE BOOK BY GRAHAM',
+        '========================================',
+        ''
+      ];
 
-    function downloadWeeklyICS(dayOfWeek, timeString) {
-      const [hours, minutes] = (timeString || '10:00').split(':').map(Number);
-      const now = new Date();
-      const start = new Date(now);
-      const diff = (dayOfWeek - now.getDay() + 7) % 7;
-      start.setDate(now.getDate() + diff);
-      start.setHours(hours || 0, minutes || 0, 0, 0);
-
-      if (start <= now) {
-        start.setDate(start.getDate() + 7);
+      for (let w = 1; w <= QUESTIONS.length; w++) {
+        const entry = entriesMap.get(w) || {};
+        const ans = entry.text && entry.text.trim() ? entry.text.trim() : '';
+        const hasAudio = Boolean(entry.audioBlob);
+        lines.push(`Week ${w}: ${QUESTIONS[w - 1]}`);
+        lines.push(ans ? `Answer: ${ans}` : 'Answer: [Not written yet]');
+        if (hasAudio) lines.push('Voice Memo: [Saved on device]');
+        lines.push('');
       }
 
-      const pad = (n) => String(n).padStart(2, '0');
-      const formatLocal = (d) =>
-        `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
-
-      const end = new Date(start.getTime() + 15 * 60000);
-
-      const ics = [
-        'BEGIN:VCALENDAR',
-        'VERSION:2.0',
-        'PRODID:-//Life Book by Graham//Weekly Reminder//EN',
-        'BEGIN:VEVENT',
-        `UID:lifebook-weekly-${Date.now()}@local`,
-        `DTSTART:${formatLocal(start)}`,
-        `DTEND:${formatLocal(end)}`,
-        'RRULE:FREQ=WEEKLY;COUNT=52',
-        'SUMMARY:Life Book: Weekly Question',
-        `DESCRIPTION:Time to answer this week’s Life Book question!\\nOpen Life Book: ${window.location.href}`,
-        'BEGIN:VALARM',
-        'TRIGGER:PT0M',
-        'ACTION:DISPLAY',
-        'DESCRIPTION:Time for your weekly Life Book question!',
-        'END:VALARM',
-        'END:VEVENT',
-        'END:VCALENDAR'
-      ].join('\r\n');
-
+      const content = lines.join('\n');
       try {
-        const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'Life-Book-Weekly-Reminder.ics';
+        a.download = 'Life-Book-by-Graham.txt';
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 1200);
-        return true;
-      } catch (err) {
-        console.warn('Calendar file download blocked:', err);
-        return false;
+        showToast('Downloaded Life Book export');
+      } catch (_) {
+        showNoticeModal('Full Book Export', content.slice(0, 1200) + (content.length > 1200 ? '\n\n...' : ''));
       }
     }
+
+    if (typedAnswerInput) {
+      typedAnswerInput.addEventListener('input', () => {
+        if (saveStatus) saveStatus.textContent = 'Typing...';
+        clearTimeout(autoSaveTimeout);
+        autoSaveTimeout = setTimeout(() => persistCurrentText(false), 500);
+      });
+      typedAnswerInput.addEventListener('blur', () => {
+        clearTimeout(autoSaveTimeout);
+        persistCurrentText(false);
+      });
+    }
+
+    if (recordToggleBtn) recordToggleBtn.addEventListener('click', toggleVoiceRecording);
+
+    if (deleteAudioBtn) {
+      deleteAudioBtn.addEventListener('click', async () => {
+        if (!currentEntry) return;
+        currentEntry.audioBlob = null;
+        currentEntry.audioMimeType = null;
+        currentEntry.updatedAt = new Date().toISOString();
+        await saveEntry(currentEntry);
+        entriesMap.set(currentEntry.week, { ...currentEntry });
+        pushTextToCloud(currentJournalSlug, currentEntry);
+        clearAudioPlayer();
+        updateProgress();
+        showToast('Voice recording deleted');
+      });
+    }
+
+    if (shareWeekBtn) shareWeekBtn.addEventListener('click', shareCurrentWeek);
+    if (exportFullZipBtn) exportFullZipBtn.addEventListener('click', exportFullBookText);
 
     if (openReminderBtn && reminderModal) {
       openReminderBtn.addEventListener('click', (e) => {
@@ -1049,16 +1308,12 @@
 
     if (reminderModal) {
       reminderModal.addEventListener('click', (e) => {
-        if (e.target === reminderModal) {
-          reminderModal.classList.add('hidden');
-        }
+        if (e.target === reminderModal) reminderModal.classList.add('hidden');
       });
     }
 
     if (reminderCancelBtn && reminderModal) {
-      reminderCancelBtn.addEventListener('click', () => {
-        reminderModal.classList.add('hidden');
-      });
+      reminderCancelBtn.addEventListener('click', () => reminderModal.classList.add('hidden'));
     }
 
     if (reminderSaveBtn && reminderModal) {
@@ -1068,36 +1323,6 @@
         const downloaded = downloadWeeklyICS(day, time);
         reminderModal.classList.add('hidden');
         showToast(downloaded ? 'Downloaded weekly calendar reminder' : 'Reminder schedule ready');
-      });
-    }
-
-    if (exportFullZipBtn) {
-      exportFullZipBtn.addEventListener('click', () => {
-        const lines = [
-          'LIFE BOOK BY GRAHAM — 52 WEEKLY PROMPTS',
-          '========================================',
-          ''
-        ];
-        for (let w = 1; w <= QUESTIONS.length; w++) {
-          const entry = entriesMap.get(w) || {};
-          const text = (entry.text || '').trim();
-          const hasAudio = Boolean(entry.audioBlob);
-          lines.push(`Week ${w}: ${QUESTIONS[w - 1]}`);
-          if (text) lines.push(`Written Answer: ${text}`);
-          if (hasAudio) lines.push('Voice Recording: Saved in browser on device');
-          if (!text && !hasAudio) lines.push('(Not answered yet)');
-          lines.push('');
-        }
-        const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'Life-Book-By-Graham.txt';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 1200);
-        showToast('Exported Life-Book-By-Graham.txt');
       });
     }
 
@@ -1116,13 +1341,13 @@
     }
     if (nextWeekBtn) {
       nextWeekBtn.addEventListener('click', () => {
-        if (currentWeek < 52) openWeekDetail(currentWeek + 1);
+        if (currentWeek < QUESTIONS.length) openWeekDetail(currentWeek + 1);
       });
     }
 
     async function init() {
       try {
-        const stored = await getAllEntries();
+        const stored = await getEntriesForJournal(currentJournalSlug);
         entriesMap.clear();
         stored.forEach((entry) => entriesMap.set(entry.week, entry));
       } catch (err) {
