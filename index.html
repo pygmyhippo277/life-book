@@ -14,7 +14,7 @@
   <title>Life Book by Graham</title>
 
   <!-- Inline SVG App Icon for Safari Home Screen -->
-  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='%233D5A45'/%3E%3Cpath d='M52 46c0-6 5-11 11-11h54c6 0 11 5 11 11v88c0 6-5 11-11 11H63c-6 0-11-5-11-11V46z' fill='%23FAF8F5'/%3E%3Cpath d='M70 35v110' stroke='%233D5A45' stroke-width='4'/%3E%3Cpath d='M84 68h30M84 86h30M84 104h20' stroke='%23B85D43' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='%233D5A45'/%3E%3Cpath d='M52 46c0-6 5-11 11-11h54c6 0 11 5 11 11v88c0 6-5 11-11 11H63c-6-0-11-5-11-11V46z' fill='%23FAF8F5'/%3E%3Cpath d='M70 35v110' stroke='%233D5A45' stroke-width='4'/%3E%3Cpath d='M84 68h30M84 86h30M84 104h20' stroke='%23B85D43' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
 
   <!-- Google Fonts: Inter & Lora (for warm archival journal typography) -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -214,6 +214,15 @@
           <span id="detailStatusBadge" class="text-[11px] font-medium text-charcoal/45">Not answered yet</span>
         </div>
         <h2 id="detailPromptText" class="font-serif text-xl sm:text-2xl font-medium text-charcoal leading-snug"></h2>
+        <div class="mt-4 pt-3 border-t border-borderWarm/70 flex items-center justify-between gap-2">
+          <span id="altPromptLabel" class="text-[11px] text-charcoal/45 font-medium">Main prompt</span>
+          <button id="swapPromptBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cream border border-borderWarm text-xs font-semibold text-charcoal/75 hover:border-sage/40 active:scale-95 transition-all">
+            <svg class="w-3.5 h-3.5 text-sage" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            <span id="swapPromptBtnText">Try Alternate Prompt</span>
+          </button>
+        </div>
       </section>
 
       <!-- Voice Recording Card -->
@@ -369,7 +378,7 @@
       "Name your best pets and your favorite memories with them.",
       "What’s the best meal you’ve ever eaten?",
       "What jobs have you had throughout your life and what was your most important takeaway from each?",
-      "What are the things that annoy you most?",
+      "What’s the most ridiculous, unbelievable, or chaotic thing that has ever happened to you?",
       "If you could relive any singular moment in your life, what would it be?",
       "If a genie gave you three wishes, what would you wish for?",
       "What is your secret talent? If you don’t have one, what's a skill you wish you could learn?",
@@ -384,31 +393,56 @@
       "Tell the story of meeting your partner for the first time.",
       "What is your favorite family recipe to make? Write it down!",
       "What were trends, slang, or pieces of technology from your childhood that were exciting then but seem silly now?",
-      "What is the first thing you do every morning, and why?",
+      "What’s the best surprise you’ve ever gotten—or pulled off for someone else?",
       "Did you ever get in trouble with your parents or your school? Why?",
       "What are you grateful for right now?",
       "If you could have dinner with anyone, living or dead, who would it be and why?",
       "What would you like to say to your parents right now if you could?",
       "What was your best birthday, and why?",
-      "What is something you still hope to learn, see, or accomplish in the next ten years?",
+      "What’s a time you completely embarrassed yourself that makes you laugh now?",
       "What is your favorite part about your family?",
-      "What is something you did when you were young that you hid from your parents?",
+      "What’s something about yourself that would surprise me to learn?",
       "What did you learn from your parents about parenting? If you had to give one piece of advice on parenting, what would it be?",
       "What did you want to be when you grew up?",
       "What do you love most about each of our family members?",
       "What was your favorite spot where you grew up?",
       "What was your favorite vacation you ever went on?",
       "What is your biggest regret?",
-      "If you could spend one more day with someone who has passed on, who would it be and what would you do? What would you ask them?",
-      "Answer the question you asked last week.",
-      "What is a book, movie, or song that you wish you could experience again for the very first time, and why?",
+      "If you could spend one more day with someone who has passed on, who would it be and what would you do? Write down at least one question you would want to ask them.",
+      "Answer the question you wrote down last week.",
+      "What is a book, movie, song, or piece of art that you wish you could experience again for the very first time, and why?",
       "What is a hard time you went through that felt impossible in the moment, and what helped you get through it?",
-      "What is a funny story about yourself that you never tell? What about one your family never lets you forget?",
+      "What is an embarrassing or funny story about yourself that you never tell? What about one that others will never let you forget?",
       "What is the biggest change you’ve seen in the world since you were my age, and what do you think about it?",
       "What is the hardest goodbye you’ve ever had to say? How did you get through it?",
       "When you’re no longer here, what do you hope people feel when they say your name?",
       "As you reflect on the last year's worth of questions, any final thoughts on life, connection, or making meaning of it all?"
     ];
+
+    // Floating alternate prompts users can swap in for any week
+    const ALTERNATE_PROMPTS = [
+      "What’s a tiny, seemingly unimportant decision that ended up changing the direction of your life?",
+      "What’s a sound, smell, or song that instantly takes you back to a specific time in your life?",
+      "What’s a piece of luck—good or bad—that you still can’t believe happened to you?",
+      "What’s a compliment someone gave you years ago that you still remember?",
+      "What’s the best gift you’ve ever given or received?"
+    ];
+
+    function getPromptText(weekNum, entry) {
+      if (entry && entry.customPrompt) return entry.customPrompt;
+      return QUESTIONS[weekNum - 1] || '';
+    }
+
+    // Returns alternate prompts not already claimed by another week
+    function getAvailableAlternatePrompts(excludeWeekNum) {
+      const usedPrompts = new Set();
+      entriesMap.forEach((entry, weekNum) => {
+        if (weekNum !== excludeWeekNum && entry && entry.customPrompt) {
+          usedPrompts.add(entry.customPrompt);
+        }
+      });
+      return ALTERNATE_PROMPTS.filter((prompt) => !usedPrompts.has(prompt));
+    }
 
     // =========================================================================
     // 2. INDEXEDDB STORAGE LAYER (Persistent text + audio Blobs per Name)
@@ -733,6 +767,9 @@
     const detailBadge = document.getElementById('detailBadge');
     const detailStatusBadge = document.getElementById('detailStatusBadge');
     const detailPromptText = document.getElementById('detailPromptText');
+    const altPromptLabel = document.getElementById('altPromptLabel');
+    const swapPromptBtn = document.getElementById('swapPromptBtn');
+    const swapPromptBtnText = document.getElementById('swapPromptBtnText');
 
     const recordToggleBtn = document.getElementById('recordToggleBtn');
     const recordBtnText = document.getElementById('recordBtnText');
@@ -887,7 +924,7 @@
               ${answered ? (hasAudio && hasText ? 'Text & Voice' : hasAudio ? 'Voice Saved' : 'Written') : 'Open Prompt'}
             </span>
           </div>
-          <p class="font-serif text-base text-charcoal leading-snug">${escapeHTML(QUESTIONS[weekNum - 1])}</p>
+          <p class="font-serif text-base text-charcoal leading-snug">${escapeHTML(getPromptText(weekNum, entry))}</p>
           ${hasText ? `<p class="text-xs text-charcoal/60 line-clamp-2">${escapeHTML(entry.text.trim())}</p>` : ''}
         `;
         card.addEventListener('click', () => openWeekDetail(weekNum));
@@ -1058,6 +1095,8 @@
         journalSlug: currentJournalSlug,
         week: weekNum,
         text: (loaded && loaded.text) || '',
+        customPrompt: (loaded && loaded.customPrompt) || null,
+        altPromptIndex: (loaded && typeof loaded.altPromptIndex === 'number') ? loaded.altPromptIndex : -1,
         audioBlob: (loaded && loaded.audioBlob) || null,
         audioMimeType: (loaded && loaded.audioMimeType) || null,
         updatedAt: (loaded && loaded.updatedAt) || null
@@ -1066,7 +1105,7 @@
 
       if (detailWeekLabel) detailWeekLabel.textContent = `Week ${weekNum} of ${QUESTIONS.length}`;
       if (detailBadge) detailBadge.textContent = `Week ${weekNum}`;
-      if (detailPromptText) detailPromptText.textContent = QUESTIONS[weekNum - 1];
+      updatePromptCardUI();
       if (prevWeekBtn) prevWeekBtn.disabled = weekNum <= 1;
       if (nextWeekBtn) nextWeekBtn.disabled = weekNum >= QUESTIONS.length;
 
@@ -1097,6 +1136,69 @@
         detailView.classList.add('view-enter');
       }
       window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+
+    function updatePromptCardUI() {
+      if (!currentEntry) return;
+      const activePrompt = getPromptText(currentEntry.week, currentEntry);
+      if (detailPromptText) detailPromptText.textContent = activePrompt;
+
+      const usingAlt = Boolean(currentEntry.customPrompt);
+      const availablePool = getAvailableAlternatePrompts(currentEntry.week);
+      const currentPoolPos = usingAlt ? availablePool.indexOf(currentEntry.customPrompt) : -1;
+
+      if (altPromptLabel) {
+        if (usingAlt) {
+          const displayNum = currentPoolPos >= 0 ? currentPoolPos + 1 : 1;
+          altPromptLabel.textContent = `Alternate prompt (${displayNum} of ${Math.max(1, availablePool.length)} left)`;
+        } else {
+          altPromptLabel.textContent = `Main prompt • ${availablePool.length} alternate${availablePool.length === 1 ? '' : 's'} available`;
+        }
+      }
+
+      if (swapPromptBtn) {
+        swapPromptBtn.disabled = !usingAlt && availablePool.length === 0;
+        swapPromptBtn.classList.toggle('opacity-45', swapPromptBtn.disabled);
+        swapPromptBtn.classList.toggle('cursor-not-allowed', swapPromptBtn.disabled);
+      }
+
+      if (swapPromptBtnText) {
+        if (!usingAlt) {
+          swapPromptBtnText.textContent = availablePool.length > 0 ? 'Try Alternate Prompt' : 'No Alternates Left';
+        } else if (availablePool.length === 0 || (currentPoolPos >= 0 && currentPoolPos >= availablePool.length - 1)) {
+          swapPromptBtnText.textContent = 'Back to Main Prompt';
+        } else {
+          swapPromptBtnText.textContent = 'Next Alternate Prompt';
+        }
+      }
+    }
+
+    async function cycleAlternatePrompt() {
+      if (!currentEntry) return;
+      const availablePool = getAvailableAlternatePrompts(currentEntry.week);
+      const usingAlt = Boolean(currentEntry.customPrompt);
+      const currentPoolPos = usingAlt ? availablePool.indexOf(currentEntry.customPrompt) : -1;
+
+      if (usingAlt && (availablePool.length === 0 || currentPoolPos >= availablePool.length - 1)) {
+        // Return to the week's main prompt
+        currentEntry.customPrompt = null;
+        currentEntry.altPromptIndex = -1;
+        showToast('Restored main prompt');
+      } else {
+        if (availablePool.length === 0) return;
+        const nextPrompt = usingAlt && currentPoolPos >= 0
+          ? availablePool[currentPoolPos + 1]
+          : availablePool[0];
+        currentEntry.customPrompt = nextPrompt;
+        currentEntry.altPromptIndex = ALTERNATE_PROMPTS.indexOf(nextPrompt);
+        const remainingOtherWeeks = availablePool.filter((p) => p !== nextPrompt).length;
+        showToast(`Selected alternate (${remainingOtherWeeks} left)`);
+      }
+
+      currentEntry.updatedAt = new Date().toISOString();
+      await saveEntry(currentEntry);
+      entriesMap.set(currentEntry.week, { ...currentEntry });
+      updatePromptCardUI();
     }
 
     function closeDetailView() {
@@ -1194,7 +1296,7 @@
     async function shareCurrentWeek() {
       await persistCurrentText(false);
       const weekNum = currentWeek;
-      const prompt = QUESTIONS[weekNum - 1] || '';
+      const prompt = getPromptText(weekNum, currentEntry);
       const text = (currentEntry && currentEntry.text ? currentEntry.text.trim() : '');
       const audioBlob = currentEntry && currentEntry.audioBlob ? currentEntry.audioBlob : null;
 
@@ -1254,7 +1356,7 @@
         const entry = entriesMap.get(w) || {};
         const ans = entry.text && entry.text.trim() ? entry.text.trim() : '';
         const hasAudio = Boolean(entry.audioBlob);
-        lines.push(`Week ${w}: ${QUESTIONS[w - 1]}`);
+        lines.push(`Week ${w}: ${getPromptText(w, entry)}`);
         lines.push(ans ? `Answer: ${ans}` : 'Answer: [Not written yet]');
         if (hasAudio) lines.push('Voice Memo: [Saved on device]');
         lines.push('');
@@ -1290,6 +1392,7 @@
     }
 
     if (recordToggleBtn) recordToggleBtn.addEventListener('click', toggleVoiceRecording);
+    if (swapPromptBtn) swapPromptBtn.addEventListener('click', cycleAlternatePrompt);
 
     if (deleteAudioBtn) {
       deleteAudioBtn.addEventListener('click', async () => {
